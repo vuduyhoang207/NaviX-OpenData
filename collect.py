@@ -1,14 +1,19 @@
 """Convert the open Vietnam OSM extract to a car-only ODbL data package."""
 import osmium as o, base64, struct, math, json, re, time
-points=[]; cameras=[]; limits=[]; turns=set()
+points=[]; cameras=[]; limits=[]; turns={}
 for r in o.FileProcessor('vn.pbf',o.osm.RELATION).with_filter(o.filter.TagFilter(('type','restriction'))):
-    if any(k in r.tags for k in ('restriction','restriction:motorcar','restriction:motor_vehicle')) and not r.tags.get('except'):
-        turns.update(m.ref for m in r.members if m.type=='n' and m.role=='via')
+    if any(k in r.tags for k in ('restriction','restriction:motorcar','restriction:motor_vehicle','restriction:conditional','restriction:motorcar:conditional','restriction:motor_vehicle:conditional')) and not r.tags.get('except'):
+        for m in r.members:
+            if m.type=='n' and m.role=='via':turns.setdefault(m.ref,[]).append(dict(r.tags))
 def add(lat,lon,label,h=(127,0,1440)):
     points.append(dict(y=round(lat*1e6),x=round(lon*1e6),mask=1,label=label,h=h))
 def hours(text):
     days='Mo Tu We Th Fr Sa Su'.split()
     for item in text.split(';'):
+        spans=re.fullmatch(r'no\s*@\s*\(((?:[A-Za-z-]+ )?)([0-9:, -]+)\)',item.strip())
+        if spans and ',' in spans[2]:
+            for span in spans[2].split(','):yield from hours('no @ ('+spans[1]+span.strip()+')')
+            continue
         m=re.fullmatch(r'no\s*@\s*\((?:(\w\w)(?:-(\w\w))? )?(\d\d?):(\d\d)-(\d\d?):(\d\d)\)',item.strip())
         if not m:continue
         a,b,i,j,k,l=m.groups()
@@ -25,9 +30,15 @@ def speed(t,side):
             v=value.removesuffix('km/h').strip()
             return int(v) if v.isdecimal() and 5<=int(v)<=130 else 0
     return 0
+for n in o.FileProcessor('vn.pbf',o.osm.NODE).with_filter(o.filter.IdFilter(turns.keys())):
+    for tags in turns[n.id]:
+        for k,v in tags.items():
+            if k in ('restriction','restriction:motor_vehicle','restriction:motorcar'): add(n.location.lat,n.location.lon,'Có giới hạn hướng rẽ')
+            elif k in ('restriction:conditional','restriction:motor_vehicle:conditional','restriction:motorcar:conditional') and '@' in v:
+                for h in hours('no @'+v.split('@',1)[1]):add(n.location.lat,n.location.lon,'Có giới hạn hướng rẽ theo giờ',h)
 for n in o.FileProcessor('vn.pbf',o.osm.NODE).with_filter(o.filter.KeyFilter('highway','enforcement','barrier','surveillance:type','surveillance:zone','man_made','traffic_signals','crossing')):
     t=n.tags
-    if n.id in turns:add(n.location.lat,n.location.lon,'Có giới hạn hướng rẽ')
+
     if t.get('barrier')=='toll_booth' or t.get('highway')=='toll_gantry':add(n.location.lat,n.location.lon,'Trạm thu phí')
     if t.get('highway')=='speed_camera' or t.get('enforcement')=='maxspeed':label='Camera tốc độ'
     elif t.get('enforcement')=='traffic_signals':label='Camera tín hiệu đèn'
